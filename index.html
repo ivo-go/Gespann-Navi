@@ -237,6 +237,8 @@ body.nav-mode .leaflet-bottom{bottom:calc(env(safe-area-inset-bottom,0px) + 78px
         <legend>Live-Spritpreise (optional)</legend>
         <label>Tankerkönig API-Key (Deutschland)<input id="tkKey" placeholder="kostenlos auf creativecommons.tankerkoenig.de"></label>
         <p class="hint">Live-Preise ohne Key: Österreich, Frankreich, Spanien. Deutschland mit Key: auf <b>creativecommons.tankerkoenig.de</b> kostenlos registrieren, den Key per Mail erhalten und hier einfügen. Andere Länder: Landes-Durchschnitt.</p>
+        <label>TomTom API-Key (Verkehrsfluss)<input id="ttKey" placeholder="kostenlos auf developer.tomtom.com"></label>
+        <p class="hint">Färbt alle Straßen in Europa live ein: gelb/orange = zähflüssig, rot = Stau. Auf <b>developer.tomtom.com</b> kostenlos registrieren, den Key aus dem Dashboard kopieren, hier einfügen und „Speichern“ tippen.</p>
       </fieldset>
       <button class="btn" id="save">Gespann speichern</button>
       <div id="saved" class="hint"></div>
@@ -327,7 +329,7 @@ async function postJSON(url, body){
 }
 
 /* ---------- Einstellungen ---------- */
-const FIELDS = ["height","width","length","weight","trailer","vLand","vAb","fuel","cons","tank","reserve","detour","tkKey","vLandSolo","vAbSolo","consSolo","mode"];
+const FIELDS = ["height","width","length","weight","trailer","vLand","vAb","fuel","cons","tank","reserve","detour","tkKey","ttKey","vLandSolo","vAbSolo","consSolo","mode"];
 // Pkw-Tempolimits ohne Anhänger (DE: Richtgeschwindigkeit 130)
 const LIMITS_CAR = {DE:{ab:130,ls:100},AT:{ab:130,ls:100},CH:{ab:120,ls:80},IT:{ab:130,ls:90},FR:{ab:130,ls:80},ES:{ab:120,ls:90},PT:{ab:120,ls:90},SI:{ab:130,ls:90},HR:{ab:130,ls:90},CZ:{ab:130,ls:90},SK:{ab:130,ls:90},HU:{ab:130,ls:90},PL:{ab:140,ls:90},NL:{ab:100,ls:80},BE:{ab:120,ls:90},LU:{ab:130,ls:90},DK:{ab:130,ls:80},SE:{ab:110,ls:80},NO:{ab:110,ls:80},GR:{ab:130,ls:90},RO:{ab:130,ls:90},BG:{ab:140,ls:90},GB:{ab:112,ls:96},IE:{ab:120,ls:80},FI:{ab:120,ls:80}};
 // Effektives Profil: mit oder ohne Wohnwagen
@@ -454,7 +456,17 @@ async function loadCams(manual){
       L.marker([e.lat,e.lon],{icon:camIcon}).bindTooltip("Fester Blitzer"+v+(t.direction?` · Richtung ${esc(t.direction)}`:"")).addTo(trafficLayers.blitzer); });
   }catch(e){ camKey=""; setStatus("Blitzer konnten nicht geladen werden.", true); }
 }
-L.control.layers(null, {
+// Verkehrsfluss aller Straßen (TomTom, nur mit eigenem Key). Stil "relative-delay": nur Abschnitte mit Verzögerung, gelb bis rot.
+const ttFlow = L.tileLayer("", {pane:"traffic", maxZoom:19, opacity:.9, attribution:"Verkehrsfluss © TomTom"});
+function applyTT(){
+  const key = ($("#ttKey").value||"").trim();
+  if(!key){ map.removeLayer(ttFlow); return; }
+  ttFlow.setUrl(`https://api.tomtom.com/traffic/map/4/tile/flow/relative-delay/{z}/{x}/{y}.png?key=${encodeURIComponent(key)}&tileSize=256&thickness=8`);
+  ttFlow.addTo(map);
+}
+ttFlow.on("tileerror", () => setStatus("TomTom-Verkehrsfluss lädt nicht: bitte den Key unter „Mein Gespann“ prüfen.", true));
+const layerCtl = L.control.layers(null, {
+  "🟥 Verkehrsfluss alle Straßen (TomTom)": ttFlow,
   "🚦 Verkehrsfluss (rot Stau, gelb zähflüssig)": trafficLayers.stau,
   "💥 Unfälle": trafficLayers.unfall,
   "⛔ Sperrungen": trafficLayers.sperrung,
@@ -464,7 +476,8 @@ L.control.layers(null, {
 map.on("overlayadd", e => { if(e.layer===trafficLayers.blitzer) loadCams(true); else loadTraffic(); });
 // Verkehrsfluss, Unfälle, Sperrungen und Blitzer sind von Anfang an eingeschaltet
 ["stau","unfall","sperrung","blitzer"].forEach(n => trafficLayers[n].addTo(map));
-loadTraffic(); loadCams();
+loadTraffic(); loadCams(); applyTT();
+$("#save").addEventListener("click", applyTT);
 map.on("moveend", () => { clearTimeout(camTimer); camTimer = setTimeout(loadCams, 600); });
 setInterval(() => { if(["stau","unfall","sperrung","baustelle"].some(n=>map.hasLayer(trafficLayers[n]))) loadTraffic(); }, 5*60*1000);
 const pts = {from:null, to:null}; const pinMarkers = {};
