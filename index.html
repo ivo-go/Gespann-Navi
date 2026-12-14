@@ -114,7 +114,9 @@ td.r,th.r{text-align:right}
 .fuelpin{width:22px;height:22px;border-radius:6px;background:#fff;border:2px solid var(--accent);display:grid;place-items:center;font:700 11px var(--font-display);color:#14366b}
 .fuelpin.cheap{border-color:#15803d;background:#dcfce7}
 .tpin{width:24px;height:24px;border-radius:50%;background:#fff;border:2px solid #f59e0b;display:grid;place-items:center;font-size:13px;box-shadow:0 1px 3px rgba(0,0,0,.35)}
-.tpin.unf{border-color:#dc2626;background:#fee2e2}.tpin.sperr{border-color:#7f1d1d}.tpin.bau{border-color:#ea580c}.tpin.stau{border-color:#dc2626}.tpin.zaeh{border-color:#eab308}
+.tpin.unf{border-color:#dc2626;background:#fee2e2}.tpin.sperr{border-color:#7f1d1d}.tpin.bau{border-color:#ea580c}.stauList{}#stauList{margin:6px 0;font-size:14px}#stauList summary{cursor:pointer;font-weight:600}#stauList ul{list-style:none;padding:0;margin:6px 0;max-height:220px;overflow:auto}
+#stauList li{padding:6px 8px;border-left:5px solid #dc2626;margin:4px 0;background:#f8fafc;border-radius:4px;cursor:pointer}#stauList li.gelb{border-left-color:#eab308}
+.tpin.stau{border-color:#dc2626}.tpin.zaeh{border-color:#eab308}
 /* Blitzer: Warnschild am Straßenrand (Pfosten zeigt auf den Standort) */
 .bcam{position:relative;width:26px;height:36px}
 .bcam .sh{position:absolute;left:0;top:0;width:26px;height:26px;border-radius:6px;background:#111827;border:2px solid #facc15;display:grid;place-items:center;font-size:16px;line-height:1;box-shadow:0 1px 4px rgba(0,0,0,.45)}
@@ -185,6 +187,7 @@ body.nav-mode .leaflet-bottom{bottom:calc(env(safe-area-inset-bottom,0px) + 78px
       <p class="hint">Tipp: Auf die Karte tippen, um Start oder Ziel direkt zu setzen.</p>
       <button class="btn" id="go">3 Routen berechnen</button>
       <div id="status" role="status"></div>
+      <details id="stauList" hidden><summary></summary><ul></ul></details>
       <div class="cards" id="cards"></div>
       <div id="detail"></div>
     </div>
@@ -396,6 +399,17 @@ function abPopup(x){
   return `<b>${esc(x.title)}</b>${x.subtitle?"<br>"+esc(x.subtitle):""}${d?`<div style="margin-top:4px;font-size:12px;max-height:180px;overflow:auto">${d}</div>`:""}`;
 }
 function abLatLng(x){ const c=x.coordinate||{}; const la=parseFloat(c.lat), lo=parseFloat(c.long??c.lon); return isFinite(la)&&isFinite(lo)?[la,lo]:null; }
+// Anklickbare Liste der aktuellen Staus: Klick zoomt zur Stelle
+function renderStauList(list){
+  const d = $("#stauList"); list.sort((a,b)=>(a.lvl==="rot"?0:1)-(b.lvl==="rot"?0:1));
+  d.hidden = !list.length; d.querySelector("summary").textContent = `Aktuelle Staus anzeigen (${list.length})`;
+  const ul = d.querySelector("ul"); ul.innerHTML = "";
+  list.forEach(o => { const li = document.createElement("li"); li.className = o.lvl;
+    li.innerHTML = `<b>${esc(o.x.title||"")}</b>${o.x.subtitle?"<br>"+esc(o.x.subtitle):""}`;
+    li.onclick = () => { if(o.line) map.fitBounds(L.latLngBounds(o.line).pad(0.5),{maxZoom:13}); else map.setView(o.ll,12);
+      L.popup().setLatLng(o.ll).setContent(abPopup(o.x)).openOn(map); };
+    ul.appendChild(li); });
+}
 let abLoading = null;
 async function loadTraffic(){
   if(abLoading) return abLoading;
@@ -405,14 +419,15 @@ async function loadTraffic(){
     try{
       const want = n => map.hasLayer(trafficLayers[n]);
       if(want("stau") || want("unfall")){
-        const w = await abService("warning"); trafficLayers.stau.clearLayers(); trafficLayers.unfall.clearLayers(); cnt.rot=0; cnt.gelb=0;
+        const w = await abService("warning"); trafficLayers.stau.clearLayers(); trafficLayers.unfall.clearLayers(); cnt.rot=0; cnt.gelb=0; const list=[];
         w.forEach(x=>{ const ll=abLatLng(x); if(!ll) return; const txt=(x.title+" "+(x.description||[]).join(" ")).toLowerCase();
           const unf = /unfall|unfällen|bergung/.test(txt);
           if(unf){ L.marker(ll,{icon:tIcon("💥","unf")}).bindPopup(abPopup(x)).addTo(trafficLayers.unfall); return; }
-          const lvl = flowLevel(x); if(lvl) cnt[lvl]++; const col = lvl==="rot" ? "#dc2626" : lvl==="gelb" ? "#eab308" : null, line = abLine(x);
+          const lvl = flowLevel(x); if(lvl){ cnt[lvl]++; list.push({x,lvl,ll,line:abLine(x)}); } const col = lvl==="rot" ? "#dc2626" : lvl==="gelb" ? "#eab308" : null, line = abLine(x);
           if(col && line){ L.polyline(line,{pane:"traffic",color:"#ffffff",weight:11,opacity:.9}).addTo(trafficLayers.stau);
             L.polyline(line,{pane:"traffic",color:col,weight:7,opacity:.95}).bindPopup(abPopup(x)).addTo(trafficLayers.stau); }
           L.marker(ll,{icon:tIcon(lvl==="rot"?"🚗":lvl==="gelb"?"🐢":"⚠️", lvl==="rot"?"stau":lvl==="gelb"?"zaeh":"")}).bindPopup(abPopup(x)).addTo(trafficLayers.stau); });
+        renderStauList(list);
       }
       if(want("sperrung")){ const w = await abService("closure"); trafficLayers.sperrung.clearLayers();
         w.forEach(x=>{ const ll=abLatLng(x); if(ll) L.marker(ll,{icon:tIcon("⛔","sperr")}).bindPopup(abPopup(x)).addTo(trafficLayers.sperrung); }); }
