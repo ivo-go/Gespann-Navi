@@ -114,7 +114,11 @@ td.r,th.r{text-align:right}
 .fuelpin{width:22px;height:22px;border-radius:6px;background:#fff;border:2px solid var(--accent);display:grid;place-items:center;font:700 11px var(--font-display);color:#14366b}
 .fuelpin.cheap{border-color:#15803d;background:#dcfce7}
 .tpin{width:24px;height:24px;border-radius:50%;background:#fff;border:2px solid #f59e0b;display:grid;place-items:center;font-size:13px;box-shadow:0 1px 3px rgba(0,0,0,.35)}
-.tpin.unf{border-color:#dc2626;background:#fee2e2}.tpin.sperr{border-color:#7f1d1d}.tpin.bau{border-color:#ea580c}.tpin.cam{border-color:#1d4ed8;border-radius:6px}
+.tpin.unf{border-color:#dc2626;background:#fee2e2}.tpin.sperr{border-color:#7f1d1d}.tpin.bau{border-color:#ea580c}.tpin.stau{border-color:#dc2626}.tpin.zaeh{border-color:#eab308}
+/* Blitzer: Warnschild am Straßenrand (Pfosten zeigt auf den Standort) */
+.bcam{position:relative;width:26px;height:36px}
+.bcam .sh{position:absolute;left:0;top:0;width:26px;height:26px;border-radius:6px;background:#111827;border:2px solid #facc15;display:grid;place-items:center;font-size:16px;line-height:1;box-shadow:0 1px 4px rgba(0,0,0,.45)}
+.bcam .po{position:absolute;left:12px;top:26px;width:3px;height:10px;background:#6b7280}
 .leaflet-control-layers-expanded{font-size:14px;line-height:1.7}
 footer{font-size:11px;color:var(--muted);padding:10px 16px 16px}
 /* Navigation */
@@ -357,6 +361,21 @@ const pinIcon = c => L.divIcon({className:"",html:`<div class="pin" style="backg
 /* ---------- Verkehrslage (Autobahn GmbH, nur Deutschland) und Blitzer (OSM) ---------- */
 const AB_API = "https://verkehr.autobahn.de/o/autobahn/";
 const tIcon = (sym, cls) => L.divIcon({className:"",html:`<div class="tpin ${cls}">${sym}</div>`,iconSize:[24,24],iconAnchor:[12,12]});
+map.createPane("traffic"); map.getPane("traffic").style.zIndex = 390; // unter der Route
+const camIcon = L.divIcon({className:"",html:`<div class="bcam"><div class="sh">⚡</div><div class="po"></div></div>`,iconSize:[26,36],iconAnchor:[-4,36]});
+// Verkehrsfluss einstufen: "rot" = Stau, "gelb" = zähflüssig, null = sonstige Meldung
+function flowLevel(x){
+  const typ = String(x.abnormalTrafficType||"").toUpperCase(), txt = (x.title+" "+(x.subtitle||"")+" "+(x.description||[]).join(" ")).toLowerCase();
+  const v = parseFloat(x.averageSpeed);
+  if(/STATIONARY|QUEUING/.test(typ) || /\bstau\b|stillstand|stehender verkehr/.test(txt) || (isFinite(v) && v>0 && v<30)) return "rot";
+  if(/SLOW|HEAVY/.test(typ) || /zähfl|stockend|dichter verkehr|schleppend/.test(txt) || (isFinite(v) && v>0 && v<60)) return "gelb";
+  return null;
+}
+function abLine(x){
+  const g = x.geometry; if(g && Array.isArray(g.coordinates) && g.coordinates.length>1) return g.coordinates.map(c=>[+c[1],+c[0]]).filter(c=>isFinite(c[0])&&isFinite(c[1]));
+  const e = String(x.extent||"").split(",").map(parseFloat); if(e.length===4 && e.every(isFinite)) return [[e[0],e[1]],[e[2],e[3]]];
+  return null;
+}
 const trafficLayers = {
   stau: L.layerGroup(), unfall: L.layerGroup(), sperrung: L.layerGroup(), baustelle: L.layerGroup(), blitzer: L.layerGroup()
 };
@@ -388,7 +407,11 @@ async function loadTraffic(){
         const w = await abService("warning"); trafficLayers.stau.clearLayers(); trafficLayers.unfall.clearLayers();
         w.forEach(x=>{ const ll=abLatLng(x); if(!ll) return; const txt=(x.title+" "+(x.description||[]).join(" ")).toLowerCase();
           const unf = /unfall|unfällen|bergung/.test(txt);
-          L.marker(ll,{icon:unf?tIcon("💥","unf"):tIcon("🚗","stau")}).bindPopup(abPopup(x)).addTo(unf?trafficLayers.unfall:trafficLayers.stau); });
+          if(unf){ L.marker(ll,{icon:tIcon("💥","unf")}).bindPopup(abPopup(x)).addTo(trafficLayers.unfall); return; }
+          const lvl = flowLevel(x), col = lvl==="rot" ? "#dc2626" : lvl==="gelb" ? "#eab308" : null, line = abLine(x);
+          if(col && line){ L.polyline(line,{pane:"traffic",color:"#ffffff",weight:11,opacity:.9}).addTo(trafficLayers.stau);
+            L.polyline(line,{pane:"traffic",color:col,weight:7,opacity:.95}).bindPopup(abPopup(x)).addTo(trafficLayers.stau); }
+          L.marker(ll,{icon:tIcon(lvl==="rot"?"🚗":lvl==="gelb"?"🐢":"⚠️", lvl==="rot"?"stau":lvl==="gelb"?"zaeh":"")}).bindPopup(abPopup(x)).addTo(trafficLayers.stau); });
       }
       if(want("sperrung")){ const w = await abService("closure"); trafficLayers.sperrung.clearLayers();
         w.forEach(x=>{ const ll=abLatLng(x); if(ll) L.marker(ll,{icon:tIcon("⛔","sperr")}).bindPopup(abPopup(x)).addTo(trafficLayers.sperrung); }); }
@@ -401,9 +424,9 @@ async function loadTraffic(){
   return abLoading;
 }
 let camTimer = null, camKey = "";
-async function loadCams(){
+async function loadCams(manual){
   if(!map.hasLayer(trafficLayers.blitzer)) return;
-  if(map.getZoom() < 10){ trafficLayers.blitzer.clearLayers(); camKey=""; setStatus("Blitzer: bitte näher heranzoomen."); return; }
+  if(map.getZoom() < 10){ trafficLayers.blitzer.clearLayers(); camKey=""; if(manual) setStatus("Blitzer werden ab Stadtgröße angezeigt: bitte näher heranzoomen."); return; }
   const b = map.getBounds().pad(0.2), key = [b.getSouth(),b.getWest(),b.getNorth(),b.getEast()].map(v=>v.toFixed(2)).join(",");
   if(key === camKey) return; camKey = key;
   const q = `[out:json][timeout:25];(node[highway=speed_camera](${key});node["enforcement"="maxspeed"](${key}););out tags;`;
@@ -411,17 +434,20 @@ async function loadCams(){
     const r = await fetch(OVERPASS,{method:"POST",body:"data="+encodeURIComponent(q)}); const j = await r.json();
     trafficLayers.blitzer.clearLayers();
     (j.elements||[]).forEach(e=>{ if(e.lat==null) return; const t=e.tags||{}; const v=t.maxspeed?` · ${esc(t.maxspeed)} km/h`:"";
-      L.marker([e.lat,e.lon],{icon:tIcon("📷","cam")}).bindTooltip("Fester Blitzer"+v+(t.direction?` · Richtung ${esc(t.direction)}`:"")).addTo(trafficLayers.blitzer); });
+      L.marker([e.lat,e.lon],{icon:camIcon}).bindTooltip("Fester Blitzer"+v+(t.direction?` · Richtung ${esc(t.direction)}`:"")).addTo(trafficLayers.blitzer); });
   }catch(e){ camKey=""; setStatus("Blitzer konnten nicht geladen werden.", true); }
 }
 L.control.layers(null, {
-  "🚗 Staus / Behinderungen": trafficLayers.stau,
+  "🚦 Verkehrsfluss (rot Stau, gelb zähflüssig)": trafficLayers.stau,
   "💥 Unfälle": trafficLayers.unfall,
   "⛔ Sperrungen": trafficLayers.sperrung,
   "🚧 Baustellen": trafficLayers.baustelle,
-  "📷 Feste Blitzer": trafficLayers.blitzer
+  "⚡ Feste Blitzer": trafficLayers.blitzer
 },{collapsed:true, position:"topright"}).addTo(map);
-map.on("overlayadd", e => { if(e.layer===trafficLayers.blitzer) loadCams(); else loadTraffic(); });
+map.on("overlayadd", e => { if(e.layer===trafficLayers.blitzer) loadCams(true); else loadTraffic(); });
+// Verkehrsfluss, Unfälle, Sperrungen und Blitzer sind von Anfang an eingeschaltet
+["stau","unfall","sperrung","blitzer"].forEach(n => trafficLayers[n].addTo(map));
+loadTraffic(); loadCams();
 map.on("moveend", () => { clearTimeout(camTimer); camTimer = setTimeout(loadCams, 600); });
 setInterval(() => { if(["stau","unfall","sperrung","baustelle"].some(n=>map.hasLayer(trafficLayers[n]))) loadTraffic(); }, 5*60*1000);
 const pts = {from:null, to:null}; const pinMarkers = {};
